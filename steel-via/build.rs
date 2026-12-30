@@ -66,7 +66,11 @@ fn load(path: &str) -> Packets {
                 .as_array()
                 .expect("phase packet list must be an array")
                 .iter()
-                .map(|name| name.as_str().expect("packet name must be a string").to_owned())
+                .map(|name| {
+                    name.as_str()
+                        .expect("packet name must be a string")
+                        .to_owned()
+                })
                 .collect();
             phase_map.insert(phase.clone(), names);
         }
