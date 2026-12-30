@@ -351,7 +351,8 @@ impl JavaTcpClient {
     /// Returns the protocol version the client sent in its handshake, if negotiated.
     #[must_use]
     pub fn client_protocol(&self) -> Option<i32> {
-        self.negotiated_translator().map(|translator| translator.client_protocol())
+        self.negotiated_translator()
+            .map(|translator| translator.client_protocol())
     }
 
     /// Returns the translator negotiated at handshake.
