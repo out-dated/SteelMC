@@ -8,6 +8,7 @@ Credit to https://github.com/Pumpkin-MC/Pumpkin/ for this implementation.
 use std::{
     io,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -16,8 +17,9 @@ use thiserror::Error;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    packet_traits::EncodedPacket,
-    utils::{Aes128Cfb8Enc, PacketError, StreamEncryptor},
+    packet_traits::{CompressionInfo, EncodedPacket},
+    translator::PacketTranslator,
+    utils::{Aes128Cfb8Enc, ConnectionProtocol, PacketError, StreamEncryptor},
 };
 
 // raw -> compress -> encrypt
@@ -88,11 +90,19 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for EncryptionWriter<W> {
     }
 }
 
+/// Packet translation state for a client on an older protocol.
+struct ViaState {
+    translator: Arc<dyn PacketTranslator>,
+    phase: ConnectionProtocol,
+    compression: Option<CompressionInfo>,
+}
+
 /// Encoder: Server -> Client
 /// Supports `ZLib` endecoding/compression
 /// Supports Aes128 Encryption
 pub struct TCPNetworkEncoder<W: AsyncWrite + Unpin> {
     writer: EncryptionWriter<W>,
+    via: Option<ViaState>,
 }
 
 impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
@@ -100,7 +110,18 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     pub const fn new(writer: W) -> Self {
         Self {
             writer: EncryptionWriter::None(writer),
+            via: None,
         }
+    }
+
+    /// Sets the translator, protocol phase, and compression for an older client.
+    pub fn set_via_state(
+        &mut self,
+        translator: Arc<dyn PacketTranslator>,
+        phase: ConnectionProtocol,
+        compression: Option<CompressionInfo>,
+    ) {
+        self.via = Some(ViaState { translator, phase, compression });
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
@@ -118,10 +139,28 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
 
     /// Writes a packet to the stream.
     ///
+    /// When a translator is installed, the packet is converted to the client protocol first.
+    ///
     /// # Errors
-    /// - If the packet fails to write.
+    /// - If the packet fails to translate, encode, or write.
     /// - If the stream fails to flush.
     pub async fn write_packet(&mut self, packet: &EncodedPacket) -> Result<(), PacketError> {
+        let Some(via) = &self.via else {
+            return self.write_encoded_packet(packet).await;
+        };
+        let compression = via.compression;
+        let phase = via.phase;
+        let translator = Arc::clone(&via.translator);
+        let raw = packet.to_raw_packet(compression)?;
+        let translated = translator.translate_outbound(phase, raw)?;
+        let packets = EncodedPacket::from_raw_packets(translated, compression)?;
+        for packet in &packets {
+            self.write_encoded_packet(packet).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_encoded_packet(&mut self, packet: &EncodedPacket) -> Result<(), PacketError> {
         self.writer
             .write_all(&packet.encoded_data)
             .await

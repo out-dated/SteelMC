@@ -59,6 +59,7 @@ fn java_test_player(
         1,
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         Arc::clone(&session),
+        None,
     )));
     let player = Player::new(
         GameProfile::new(uuid, "TestPlayer".to_owned(), Vec::new()).expect("valid test profile"),

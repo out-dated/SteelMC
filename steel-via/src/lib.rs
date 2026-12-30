@@ -13,7 +13,8 @@ pub mod packet_ids;
 mod translator;
 mod version;
 
-pub use translator::{PacketTranslator, translator_for};
+pub use steel_protocol::translator::PacketTranslator;
+pub use translator::translator_for;
 pub use version::{
     MIN_CLIENT_PROTOCOL, ProtocolVersion, SERVER_PROTOCOL, SUPPORTED_VERSIONS, find_version,
     is_supported_client,

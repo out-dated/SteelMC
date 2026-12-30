@@ -32,6 +32,7 @@ use steel_protocol::packets::game::{
     SRenameItem, SSeenAdvancement, SSetBeacon, SSetCarriedItem, SSetCreativeModeSlot, SSignUpdate,
     SSpectatorAction, SUseItem, SUseItemOn,
 };
+use steel_protocol::translator::PacketTranslator;
 use steel_protocol::utils::{ConnectionProtocol, PacketError, RawPacket};
 use steel_registry::packets::play;
 use steel_utils::locks::{AsyncMutex, SyncMutex};
@@ -414,6 +415,7 @@ pub struct JavaConnection {
     cancel_token: CancellationToken,
     compression: Option<CompressionInfo>,
     network_writer: JavaNetworkWriter,
+    via_translator: Option<Arc<dyn PacketTranslator>>,
     id: u64,
     remote_address: IpAddr,
 
@@ -432,12 +434,14 @@ impl JavaConnection {
         id: u64,
         remote_address: IpAddr,
         session: Arc<PlayerSession>,
+        via_translator: Option<Arc<dyn PacketTranslator>>,
     ) -> Self {
         Self {
             outgoing_packets,
             cancel_token,
             compression,
             network_writer,
+            via_translator,
             id,
             session,
             remote_address,
@@ -897,20 +901,45 @@ impl JavaConnection {
                 packet = reader.get_raw_packet() => {
                     match packet {
                         Ok(packet) => {
+                            let translated = match &self.via_translator {
+                                Some(translator) => {
+                                    translator.translate_inbound(ConnectionProtocol::Play, packet)
+                                }
+                                None => Ok(vec![packet]),
+                            };
+                            let packets = match translated {
+                                Ok(packets) => packets,
+                                Err(err) => {
+                                    log::warn!("Failed to translate packet from client {}: {err}", self.id);
+                                    self.disconnect(TextComponent::translated(
+                                        translations::DISCONNECT_GENERIC_REASON
+                                            .message([format!("Internal Exception: {err}")]),
+                                    ));
+                                    break;
+                                }
+                            };
                             let Some(player) = self.session.current_player() else {
                                 tracing::info!(
                                     client = self.id,
-                                    packet_id = packet.id,
                                     "Dropping packet: no bound player"
                                 );
                                 continue;
                             };
-                            if let Err(err) = self.process_packet(packet, player, &server) {
-                                log::warn!("Failed to process packet from client {}: {err}", self.id);
-                                self.disconnect(TextComponent::translated(
-                                    translations::DISCONNECT_GENERIC_REASON
-                                        .message([format!("Internal Exception: {err}")]),
-                                ));
+                            let mut failed = false;
+                            for packet in packets {
+                                if let Err(err) =
+                                    self.process_packet(packet, Arc::clone(&player), &server)
+                                {
+                                    log::warn!("Failed to process packet from client {}: {err}", self.id);
+                                    self.disconnect(TextComponent::translated(
+                                        translations::DISCONNECT_GENERIC_REASON
+                                            .message([format!("Internal Exception: {err}")]),
+                                    ));
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            if failed {
                                 break;
                             }
                         }
@@ -1502,6 +1531,7 @@ mod tests {
             1,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             Arc::new(PlayerSession::new(10, 10, ClientInformation::default())),
+            None,
         ));
         let sender = task::spawn({
             let connection = Arc::clone(&connection);

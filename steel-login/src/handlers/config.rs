@@ -104,6 +104,7 @@ impl JavaTcpClient {
         };
         // Admission can reject the join; the client already expects Play disconnect packets.
         self.protocol.store(ConnectionProtocol::Play);
+        self.sync_via_writer().await;
         // A ban can be issued while the client is still configuring.
         let access_control = &self.server.access_control;
         if let Err(denial) = access_control
@@ -139,6 +140,7 @@ impl JavaTcpClient {
             self.id,
             self.address().ip(),
             Arc::clone(&session),
+            self.negotiated_translator(),
         );
         let connection = Arc::new(PlayerConnection::Java(java_connection));
         let player = Player::new(

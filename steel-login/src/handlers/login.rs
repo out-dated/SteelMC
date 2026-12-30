@@ -351,6 +351,7 @@ impl JavaTcpClient {
             ))
             .await;
             self.compression.store(Some(compression));
+            self.sync_via_writer().await;
             action = ConnectionAction::reader_compression(compression);
         }
 
@@ -377,6 +378,7 @@ impl JavaTcpClient {
                 self.server.current_tick(),
             )));
         self.protocol.store(ConnectionProtocol::Config);
+        self.sync_via_writer().await;
 
         self.start_configuration().await;
         ConnectionAction::none()

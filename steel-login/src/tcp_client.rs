@@ -231,7 +231,7 @@ pub struct JavaTcpClient {
     /// The current connection state of the client (e.g., Handshaking, Status, Play).
     pub protocol: Arc<AtomicCell<ConnectionProtocol>>,
     /// The packet translator negotiated at handshake, or `None` before negotiation.
-    via_translator: AtomicCell<Option<&'static dyn PacketTranslator>>,
+    via_translator: SyncMutex<Option<Arc<dyn PacketTranslator>>>,
     /// The client's address. Starts as the socket peer and is replaced by the forwarded
     /// client IP once a proxy's forwarding data is accepted.
     address: AtomicCell<SocketAddr>,
@@ -319,7 +319,7 @@ impl JavaTcpClient {
             client_information: AsyncMutex::new(ClientInformation::default()),
             address: AtomicCell::new(address),
             protocol: Arc::new(AtomicCell::new(ConnectionProtocol::Handshake)),
-            via_translator: AtomicCell::new(None),
+            via_translator: SyncMutex::new(None),
             cancel_token,
 
             outgoing_queue,
@@ -351,9 +351,26 @@ impl JavaTcpClient {
     /// Returns the protocol version the client sent in its handshake, if negotiated.
     #[must_use]
     pub fn client_protocol(&self) -> Option<i32> {
-        self.via_translator
-            .load()
-            .map(PacketTranslator::client_protocol)
+        self.negotiated_translator().map(|translator| translator.client_protocol())
+    }
+
+    /// Returns the translator negotiated at handshake.
+    pub(crate) fn negotiated_translator(&self) -> Option<Arc<dyn PacketTranslator>> {
+        self.via_translator.lock().clone()
+    }
+
+    /// Pushes the translator state into the network writer for the current phase.
+    pub(crate) async fn sync_via_writer(&self) {
+        let Some(translator) = self.negotiated_translator() else {
+            return;
+        };
+        if translator.client_protocol() == CURRENT_MC_PROTOCOL {
+            return;
+        }
+        let mut writer = self.network_writer.lock().await;
+        if let Some(writer) = writer.as_mut() {
+            writer.set_via_state(translator, self.protocol.load(), self.compression.load());
+        }
     }
 
     /// Replaces the client IP with one forwarded by the proxy, keeping the socket port like
@@ -752,23 +769,40 @@ impl JavaTcpClient {
     }
 
     async fn process_packet(&self, packet: RawPacket) -> Result<ConnectionAction, PacketError> {
-        let packet = match self.via_translator.load() {
-            Some(translator) => translator.translate_inbound(packet)?,
-            None => packet,
+        let phase = self.protocol.load();
+        let translator = self.negotiated_translator();
+        let packets = match translator {
+            Some(translator) => translator.translate_inbound(phase, packet)?,
+            None => vec![packet],
         };
-        match self.protocol.load() {
-            ConnectionProtocol::Handshake => {
-                self.handle_handshake(packet).await?;
-                Ok(ConnectionAction::none())
+        let mut action = ConnectionAction::none();
+        for packet in packets {
+            let next = match self.protocol.load() {
+                ConnectionProtocol::Handshake => {
+                    self.handle_handshake(packet).await?;
+                    ConnectionAction::none()
+                }
+                ConnectionProtocol::Status => {
+                    self.handle_status(packet).await?;
+                    ConnectionAction::none()
+                }
+                ConnectionProtocol::Login => self.handle_login(packet).await?,
+                ConnectionProtocol::Config => self.handle_config(packet).await?,
+                ConnectionProtocol::Play => {
+                    return Err(PacketError::InvalidProtocol("Play".to_string()));
+                }
+            };
+            if action.reader_encryption.is_none() {
+                action.reader_encryption = next.reader_encryption;
             }
-            ConnectionProtocol::Status => {
-                self.handle_status(packet).await?;
-                Ok(ConnectionAction::none())
+            if action.reader_compression.is_none() {
+                action.reader_compression = next.reader_compression;
             }
-            ConnectionProtocol::Login => self.handle_login(packet).await,
-            ConnectionProtocol::Config => self.handle_config(packet).await,
-            ConnectionProtocol::Play => Err(PacketError::InvalidProtocol("Play".to_string())),
+            if action.upgrade.is_none() {
+                action.upgrade = next.upgrade;
+            }
         }
+        Ok(action)
     }
 
     /// Handles a handshake packet.
@@ -816,7 +850,8 @@ impl JavaTcpClient {
                         return Ok(());
                     };
                     self.protocol.store(intent);
-                    self.via_translator.store(Some(translator));
+                    *self.via_translator.lock() = Some(Arc::from(translator));
+                    self.sync_via_writer().await;
                     if let Some(forwarder) = forwarder
                         && let Err(reason) =
                             self.accept_handshake_forwarding(forwarder, &packet.hostname)

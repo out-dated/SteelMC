@@ -2,12 +2,12 @@
 //!
 //! This module contains the traits for the packets.
 use std::{
-    io::{Cursor, Write},
+    io::{Cursor, Read, Write},
     num::NonZeroU32,
     sync::Arc,
 };
 
-use flate2::{Compression, write::ZlibEncoder};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use serde::Deserialize;
 
 use steel_utils::{
@@ -16,7 +16,9 @@ use steel_utils::{
     serial::{ReadFrom, WriteTo},
 };
 
-use crate::utils::{ConnectionProtocol, MAX_PACKET_DATA_SIZE, MAX_PACKET_SIZE, PacketError};
+use crate::utils::{
+    ConnectionProtocol, MAX_PACKET_DATA_SIZE, MAX_PACKET_SIZE, PacketError, RawPacket,
+};
 
 // These are the network read/write traits
 /// A trait for packets sent from the server to the client.
@@ -219,6 +221,76 @@ impl EncodedPacket {
                 encoded_data: Arc::new(packet_data),
             })
         }
+    }
+
+    /// Encodes raw packets for a client with the given compression settings.
+    ///
+    /// # Errors
+    /// - If a packet ID or payload fails to write.
+    /// - If a packet fails to compress.
+    pub fn from_raw_packets(
+        packets: Vec<RawPacket>,
+        compression: Option<CompressionInfo>,
+    ) -> Result<Vec<Self>, PacketError> {
+        let mut encoded = Vec::with_capacity(packets.len());
+        for packet in packets {
+            let mut buf = FrontVec::new(6);
+            VarInt(packet.id).write(&mut buf)?;
+            buf.write_all(packet.payload())?;
+            encoded.push(Self::from_data(buf, compression)?);
+        }
+        Ok(encoded)
+    }
+
+    /// Decodes this packet back into a raw packet, removing compression framing.
+    ///
+    /// # Errors
+    /// - If the packet framing is invalid.
+    /// - If the packet fails to decompress.
+    pub fn to_raw_packet(
+        &self,
+        compression: Option<CompressionInfo>,
+    ) -> Result<RawPacket, PacketError> {
+        let data = self.encoded_data.as_slice();
+        let mut cursor = Cursor::new(data);
+        let body_len = VarInt::read(&mut cursor)?.0 as usize;
+        let body_start = cursor.position() as usize;
+        let body_end = body_start
+            .checked_add(body_len)
+            .filter(|end| *end <= data.len())
+            .ok_or_else(|| {
+                PacketError::MalformedLength(format!(
+                    "packet body of {body_len} bytes exceeds {} available bytes",
+                    data.len() - body_start
+                ))
+            })?;
+        let packet_data = if let Some(compression) = compression {
+            let mut body_cursor = Cursor::new(&data[body_start..body_end]);
+            let decompressed_len = VarInt::read(&mut body_cursor)?.0 as usize;
+            let payload_start = body_cursor.position() as usize;
+            if decompressed_len == 0 {
+                data[body_start + payload_start..body_end].to_vec()
+            } else {
+                if decompressed_len > MAX_PACKET_DATA_SIZE {
+                    return Err(PacketError::TooLong(decompressed_len));
+                }
+                if decompressed_len < compression.threshold.get() as usize {
+                    return Err(PacketError::BelowThreshold(decompressed_len));
+                }
+                let mut decompressed = vec![0; decompressed_len];
+                let mut decoder = ZlibDecoder::new(&data[body_start + payload_start..body_end]);
+                decoder
+                    .read_exact(&mut decompressed)
+                    .map_err(|e| PacketError::DecompressionFailed(e.to_string()))?;
+                decompressed
+            }
+        } else {
+            data[body_start..body_end].to_vec()
+        };
+        let mut cursor = Cursor::new(packet_data.as_slice());
+        let id = VarInt::read(&mut cursor)?.0;
+        let payload_start = cursor.position() as usize;
+        Ok(RawPacket::new(id, packet_data[payload_start..].to_vec()))
     }
 
     /// Creates a new `EncodedPacket` from a bare packet.
