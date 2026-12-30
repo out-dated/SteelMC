@@ -3145,6 +3145,7 @@ dependencies = [
 name = "steel-via"
 version = "0.17.4+mc26.3"
 dependencies = [
+ "serde_json",
  "steel-protocol",
  "steel-registry",
  "steel-utils",

@@ -9,6 +9,7 @@
 //! protocols need a translator that is registered before the server accepts them at
 //! handshake.
 
+pub mod packet_ids;
 mod translator;
 mod version;
 

@@ -11,5 +11,8 @@ steel-protocol.workspace = true
 steel-registry.workspace = true
 steel-utils.workspace = true
 
+[build-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
