@@ -353,7 +353,7 @@ impl JavaTcpClient {
     pub fn client_protocol(&self) -> Option<i32> {
         self.via_translator
             .load()
-            .map(|translator| translator.client_protocol())
+            .map(PacketTranslator::client_protocol)
     }
 
     /// Replaces the client IP with one forwarded by the proxy, keeping the socket port like
