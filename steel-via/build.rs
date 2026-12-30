@@ -1,7 +1,4 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "build script must fail immediately on invalid extracted packet data"
-)]
+//! Generates packet ID maps between Minecraft 26.2 and 26.3 from extracted packet lists.
 
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
