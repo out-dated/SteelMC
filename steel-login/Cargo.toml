@@ -12,6 +12,7 @@ steel-crypto.workspace = true
 steel-protocol.workspace = true
 steel-registry.workspace = true
 steel-utils.workspace = true
+steel-via.workspace = true
 
 # Async runtime
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "io-std", "fs", "signal"] }

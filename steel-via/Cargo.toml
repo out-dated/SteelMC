@@ -1,0 +1,15 @@
+[package]
+name = "steel-via"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Internal crates
+steel-protocol.workspace = true
+steel-registry.workspace = true
+steel-utils.workspace = true
+
+[lints]
+workspace = true

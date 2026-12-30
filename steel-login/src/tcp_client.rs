@@ -4,7 +4,6 @@
 //! until the connection is upgraded to play state.
 
 use std::{
-    cmp::Ordering,
     fmt::{self, Debug, Formatter},
     future::{Future, pending},
     io::Cursor,
@@ -61,6 +60,7 @@ use steel_utils::{
     locks::{AsyncMutex, SyncMutex},
     translations,
 };
+use steel_via::{PacketTranslator, translator_for};
 
 use crate::{
     forwarding::{PlayerInfoForwarder, builtin_forwarder},
@@ -230,6 +230,8 @@ pub struct JavaTcpClient {
     pub client_information: AsyncMutex<ClientInformation>,
     /// The current connection state of the client (e.g., Handshaking, Status, Play).
     pub protocol: Arc<AtomicCell<ConnectionProtocol>>,
+    /// The packet translator negotiated at handshake, or `None` before negotiation.
+    via_translator: AtomicCell<Option<&'static dyn PacketTranslator>>,
     /// The client's address. Starts as the socket peer and is replaced by the forwarded
     /// client IP once a proxy's forwarding data is accepted.
     address: AtomicCell<SocketAddr>,
@@ -317,6 +319,7 @@ impl JavaTcpClient {
             client_information: AsyncMutex::new(ClientInformation::default()),
             address: AtomicCell::new(address),
             protocol: Arc::new(AtomicCell::new(ConnectionProtocol::Handshake)),
+            via_translator: AtomicCell::new(None),
             cancel_token,
 
             outgoing_queue,
@@ -343,6 +346,14 @@ impl JavaTcpClient {
     #[must_use]
     pub fn address(&self) -> SocketAddr {
         self.address.load()
+    }
+
+    /// Returns the protocol version the client sent in its handshake, if negotiated.
+    #[must_use]
+    pub fn client_protocol(&self) -> Option<i32> {
+        self.via_translator
+            .load()
+            .map(|translator| translator.client_protocol())
     }
 
     /// Replaces the client IP with one forwarded by the proxy, keeping the socket port like
@@ -741,6 +752,10 @@ impl JavaTcpClient {
     }
 
     async fn process_packet(&self, packet: RawPacket) -> Result<ConnectionAction, PacketError> {
+        let packet = match self.via_translator.load() {
+            Some(translator) => translator.translate_inbound(packet)?,
+            None => packet,
+        };
         match self.protocol.load() {
             ConnectionProtocol::Handshake => {
                 self.handle_handshake(packet).await?;
@@ -784,39 +799,41 @@ impl JavaTcpClient {
                 if intent == ConnectionProtocol::Status {
                     self.protocol.store(intent);
                 } else {
-                    let reason = match packet.protocol_version.cmp(&CURRENT_MC_PROTOCOL) {
-                        Ordering::Equal => {
-                            self.protocol.store(intent);
-                            if let Some(forwarder) = forwarder
-                                && let Err(reason) =
-                                    self.accept_handshake_forwarding(forwarder, &packet.hostname)
-                            {
-                                self.kick(*reason).await;
-                                return Ok(());
-                            }
-                            if let Err(denial) =
-                                self.server.access_control.check_ip(&self.address().ip())
-                            {
-                                self.kick(*denial).await;
-                                return Ok(());
-                            }
-                            let tick_manager = self.server.tick_rate_manager.read();
-                            self.login_deadline
-                                .store(Some(LoginDeadline::from_start_tick(
-                                    tick_manager.tick_count,
-                                )));
-                            return Ok(());
-                        }
-                        Ordering::Less => TextComponent::translated(
-                            translations::MULTIPLAYER_DISCONNECT_OUTDATED_CLIENT
-                                .message([MC_VERSION]),
-                        ),
-                        Ordering::Greater => TextComponent::translated(
-                            translations::MULTIPLAYER_DISCONNECT_INCOMPATIBLE.message([MC_VERSION]),
-                        ),
+                    let Some(translator) = translator_for(packet.protocol_version) else {
+                        self.protocol.store(intent);
+                        let reason = if packet.protocol_version < CURRENT_MC_PROTOCOL {
+                            TextComponent::translated(
+                                translations::MULTIPLAYER_DISCONNECT_OUTDATED_CLIENT
+                                    .message([MC_VERSION]),
+                            )
+                        } else {
+                            TextComponent::translated(
+                                translations::MULTIPLAYER_DISCONNECT_INCOMPATIBLE
+                                    .message([MC_VERSION]),
+                            )
+                        };
+                        self.kick(reason).await;
+                        return Ok(());
                     };
                     self.protocol.store(intent);
-                    self.kick(reason).await;
+                    self.via_translator.store(Some(translator));
+                    if let Some(forwarder) = forwarder
+                        && let Err(reason) =
+                            self.accept_handshake_forwarding(forwarder, &packet.hostname)
+                    {
+                        self.kick(*reason).await;
+                        return Ok(());
+                    }
+                    let access_control = &self.server.access_control;
+                    if let Err(denial) = access_control.check_ip(&self.address().ip()) {
+                        self.kick(*denial).await;
+                        return Ok(());
+                    }
+                    let tick_manager = self.server.tick_rate_manager.read();
+                    self.login_deadline
+                        .store(Some(LoginDeadline::from_start_tick(
+                            tick_manager.tick_count,
+                        )));
                     return Ok(());
                 }
             }

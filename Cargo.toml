@@ -8,6 +8,7 @@ members = [
     "steel-registry",
     "steel-worldgen",
     "steel-utils",
+    "steel-via",
     "steel-core",
     "steel-crypto",
     "steel-math",
@@ -22,6 +23,7 @@ default-members = [
     "steel-registry",
     "steel-worldgen",
     "steel-utils",
+    "steel-via",
     "steel-core",
     "steel-crypto",
     "steel-math",
@@ -42,6 +44,7 @@ steel-macros = { path = "steel-macros" }
 steel-protocol = { path = "steel-protocol" }
 steel-registry = { path = "steel-registry" }
 steel-utils = { path = "steel-utils" }
+steel-via = { path = "steel-via" }
 steel-worldgen = { path = "steel-worldgen" }
 steel-math = { path = "steel-math" }
 

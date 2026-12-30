@@ -3025,6 +3025,7 @@ dependencies = [
  "steel-protocol",
  "steel-registry",
  "steel-utils",
+ "steel-via",
  "subtle",
  "text_components",
  "thiserror",
@@ -3138,6 +3139,15 @@ dependencies = [
  "uuid",
  "wincode",
  "zip",
+]
+
+[[package]]
+name = "steel-via"
+version = "0.17.4+mc26.3"
+dependencies = [
+ "steel-protocol",
+ "steel-registry",
+ "steel-utils",
 ]
 
 [[package]]
