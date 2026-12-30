@@ -121,7 +121,11 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         phase: ConnectionProtocol,
         compression: Option<CompressionInfo>,
     ) {
-        self.via = Some(ViaState { translator, phase, compression });
+        self.via = Some(ViaState {
+            translator,
+            phase,
+            compression,
+        });
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
